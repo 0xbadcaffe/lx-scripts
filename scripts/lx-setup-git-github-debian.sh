@@ -17,7 +17,7 @@ INCLUDE_FORKS=1
 usage() {
     cat <<'EOF'
 Usage:
-  ./setup-git-github-debian.sh [options]
+  ./lx-setup-git-github-debian.sh [options]
 
 Options:
   --name NAME            Set git user.name.
@@ -33,13 +33,13 @@ Options:
   -h, --help             Show this help.
 
 Examples:
-  ./setup-git-github-debian.sh
-  ./setup-git-github-debian.sh \
-      --name "Roy Cohen" \
-      --email "roy@0xbadcaffe.dev" \
-      --github-user 0xbadcaffe
-  ./setup-git-github-debian.sh --clone-dir ~/projects
-  ./setup-git-github-debian.sh --dry-run
+  ./lx-setup-git-github-debian.sh
+  ./lx-setup-git-github-debian.sh \
+      --name "Your Name" \
+      --email "name@example.com" \
+      --github-user YOUR_USERNAME
+  ./lx-setup-git-github-debian.sh --clone-dir ~/projects
+  ./lx-setup-git-github-debian.sh --dry-run
 EOF
 }
 

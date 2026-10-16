@@ -3,6 +3,7 @@
 # Defaults to a preview. --apply creates a certification key plus signing and
 # encryption subkeys. Passphrases go directly to GnuPG's Pinentry, never here.
 # References: https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html
+#             https://www.gnupg.org/documentation/manuals/gnupg/Unattended-GPG-key-generation.html
 #             https://docs.github.com/en/authentication/managing-commit-signature-verification/telling-git-about-your-signing-key
 set -Eeuo pipefail
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
@@ -13,7 +14,7 @@ umask 077
 
 NAME=''
 EMAIL=''
-ALGORITHM=ed25519
+ALGORITHM=nistp521
 EXPIRES=2y
 OUTPUT_ROOT="${HOME:?HOME must be set}/.local/share/openpgp"
 GPG_HOME="${GNUPGHOME:-$HOME/.gnupg}"
@@ -29,15 +30,19 @@ STAGE='argument validation'
 
 usage() {
     cat <<'EOF'
-Usage: create-gpg-key.sh [options]
+Usage: lx-create-gpg-key.sh [options]
 
-Default: print a plan only. No key, directory, agent, or package is created.
+Default: print a plan only. No key, directory, or package is created.
 Run as your normal user, not with sudo. Key creation requires a real terminal.
 
   --name NAME               OpenPGP display name; prompted with --apply if absent
   --email EMAIL             OpenPGP email; prompted with --apply if absent
-  --algorithm ed25519       Ed25519 cert/sign + Curve25519 encryption (default)
+  --algorithm nistp521      NIST P-521 ECDSA cert/sign + ECDH encryption (default)
+                            About 256-bit classical security; SHA-512 signatures
+  --algorithm ed25519       Ed25519 cert/sign + Curve25519 encryption
   --algorithm rsa4096       RSA-4096 cert/sign/encryption for legacy requirements
+  --algorithm rsa8192       RSA-8192 cert/sign/encryption; needs large-RSA support
+                            Also accepts rsa-8192; key generation can take minutes
   --expires TIME            Positive Nd/Nw/Nm/Ny, future YYYY-MM-DD, or never
                             Default: 2y, applied to primary key and both subkeys
   --output-dir DIR          Export root; default: ~/.local/share/openpgp
@@ -51,15 +56,19 @@ Run as your normal user, not with sudo. Key creation requires a real terminal.
   -h, --help                Show this help
 
 Examples:
-  ./create-gpg-key.sh --name "Roy Cohen" --email "roy@0xbadcaffe.dev"
-  ./create-gpg-key.sh --apply --install-deps
-  ./create-gpg-key.sh --name "Roy Cohen" --email "roy@0xbadcaffe.dev" \
+  ./lx-create-gpg-key.sh --name "Your Name" --email "name@example.com"
+  ./lx-create-gpg-key.sh --apply --install-deps
+  ./lx-create-gpg-key.sh --algorithm rsa8192 --apply
+  ./lx-create-gpg-key.sh --name "Your Name" --email "name@example.com" \
       --git-signing --apply
+
+Public keys prefer AES-256 encryption and SHA-512 digests. Recipients must
+support the selected curve; use --algorithm rsa4096 for older software.
 
 Requirements: Linux, Bash 4.4+, GnuPG 2.2+, gpgconf, gpg-connect-agent,
 Pinentry, util-linux flock, GNU coreutils, awk, grep. Git only for --git-signing.
 GNUPGHOME is honored. --git-signing requires the normal ~/.gnupg keyring.
-No keys are uploaded, no private keys exported, no shell/agent config rewritten.
+No keys are uploaded, no private keys exported, no shell or Pinentry config rewritten.
 Exit 0: preview or success; 1: operational error; 2: invalid input/precondition;
 3: duplicate email; 130/143: interruption. Partial keys are NEVER deleted.
 EOF
@@ -128,8 +137,9 @@ done
     fail 2 'Bash 4.4 or newer is required.'
 [[ $(uname -s) == Linux ]] || fail 2 'This script targets Linux.'
 (( !(APPLY && DRY_RUN) )) || fail 2 'Use --apply or --dry-run, not both.'
-[[ $ALGORITHM == ed25519 || $ALGORITHM == rsa4096 ]] ||
-    fail 2 '--algorithm must be ed25519 or rsa4096.'
+[[ $ALGORITHM != rsa-8192 ]] || ALGORITHM=rsa8192
+[[ $ALGORITHM == nistp521 || $ALGORITHM == ed25519 || $ALGORITHM == rsa4096 || $ALGORITHM == rsa8192 ]] ||
+    fail 2 '--algorithm must be nistp521, ed25519, rsa4096 or rsa8192.'
 [[ -z $NAME ]] || validate_name "$NAME"
 [[ -z $EMAIL ]] || validate_email "$EMAIL"
 validate_expiry
@@ -138,11 +148,12 @@ validate_path "$OUTPUT_ROOT"
 
 PRIMARY_ALGO=$ALGORITHM
 SIGN_ALGO=$ALGORITHM
-ENCR_ALGO=cv25519
-[[ $ALGORITHM != rsa4096 ]] || ENCR_ALGO=rsa4096
+ENCR_ALGO=$ALGORITHM
+[[ $ALGORITHM != ed25519 ]] || ENCR_ALGO=cv25519
 printf 'Name:             %s\nEmail:            %s\n' "${NAME:-[prompt on --apply]}" "${EMAIL:-[prompt on --apply]}"
 printf 'Primary key:      %s / certify\nSigning subkey:   %s / sign\nEncryption subkey: %s / encrypt\n' \
     "$PRIMARY_ALGO" "$SIGN_ALGO" "$ENCR_ALGO"
+printf 'Cipher preference: AES256 AES192 AES\nSignature digest: SHA512\n'
 printf 'Expiry:           %s\nKeyring:          %s\nPublic exports:   %s/<fingerprint>/\n' \
     "$EXPIRES" "$GPG_HOME" "$OUTPUT_ROOT"
 printf 'Install packages: %s\nGlobal Git signing: %s\n' "$INSTALL_DEPS" "$GIT_SIGNING"
@@ -264,7 +275,7 @@ cleanup() {
         if [[ -n $FINGERPRINT ]]; then
             printf 'A key may already exist: %s\nDo not blindly generate a replacement. Inspect it first:\n' "$FINGERPRINT" >&2
             printf '  GNUPGHOME=%q gpg --list-secret-keys --with-subkey-fingerprint %q\n' "$GPG_HOME" "$FINGERPRINT" >&2
-            printf 'No generated key has been deleted. See the partial-creation section in the guide.\n' >&2
+            printf 'No generated key has been deleted. Inspect the keyring before retrying.\n' >&2
         fi
     fi
     if [[ -n $WORK && $WORK == "$GPG_HOME"/.create-openpgp.* && -d $WORK && ! -L $WORK ]]; then
@@ -276,10 +287,19 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Ignore gpg.conf for reproducible key creation. Existing agent/Pinentry settings
-# are left alone. Disable automatic key retrieval for every local operation.
+# Ignore gpg.conf for reproducible key creation; preserve Pinentry settings.
+# Disable automatic key retrieval for every local operation.
 GPG=("$GPG_BIN" --no-options --homedir "$GPG_HOME" --pinentry-mode ask
-     --no-auto-key-retrieve --auto-key-locate clear)
+     --no-auto-key-retrieve --auto-key-locate clear
+     --cert-digest-algo SHA512
+     --default-preference-list 'AES256 AES192 AES SHA512 SHA384 SHA256 ZLIB BZIP2 ZIP Uncompressed'
+     --personal-cipher-preferences 'AES256 AES192 AES'
+     --personal-digest-preferences 'SHA512 SHA384 SHA256')
+if [[ $ALGORITHM == rsa8192 ]]; then
+    "$GPG_BIN" --no-options --enable-large-rsa --list-config >/dev/null ||
+        fail 2 'RSA-8192 requires a GnuPG build with --enable-large-rsa support.'
+    GPG+=(--enable-large-rsa)
+fi
 STAGE='checking for an existing identity'
 "${GPG[@]}" --batch --with-colons --list-keys >"$WORK/keys.before"
 duplicate=$(awk -F: -v mailbox="<$EMAIL>" '
@@ -292,32 +312,116 @@ if [[ -n $duplicate ]]; then
     ((ALLOW_EXISTING_EMAIL)) || fail 3 'Refusing another key for this email. Reuse it, or explicitly choose --allow-existing-email for a separate identity/rotation.'
     printf 'Explicit duplicate-email override enabled: a DISTINCT key will be created.\n'
 fi
-if [[ $ALGORITHM == ed25519 ]]; then
+if [[ $ALGORITHM == nistp521 || $ALGORITHM == ed25519 ]]; then
     curves=$("${GPG[@]}" --batch --with-colons --list-config curve)
-    [[ $curves == *ed25519* && $curves == *cv25519* ]] ||
-        fail 2 'Ed25519/Curve25519 are unavailable in this GnuPG build; inspect its policy or select rsa4096.'
+    curves=";${curves#cfg:curve:};"
+    if [[ $ALGORITHM == nistp521 ]]; then
+        [[ $curves == *';nistp521;'* ]] ||
+            fail 2 'NIST P-521 is unavailable in this GnuPG build; inspect its policy or select another --algorithm.'
+    else
+        [[ $curves == *';ed25519;'* && $curves == *';cv25519;'* ]] ||
+            fail 2 'Ed25519/Curve25519 are unavailable in this GnuPG build; inspect its policy or select rsa4096.'
+    fi
 fi
-# Refresh the agent terminal for SSH/console use without replacing config files.
+# Refresh the Pinentry terminal for SSH/console use.
 gpg-connect-agent updatestartuptty /bye >/dev/null
+
+# Quick key commands can clamp RSA to 4096 bits even with --enable-large-rsa.
+# Use batch parameters for RSA-8192 and check the actual public key sizes.
+rsa8192_fingerprint() {
+    local listing=$1 record=$2 usage=$3
+    awk -F: -v record="$record" -v usage="$usage" '
+        $1=="pub" || $1=="sub" {
+            flags=$12; gsub(/[A-Z]/, "", flags)
+            selected=($1==record && $3==8192 && $4==1 && flags==usage)
+        }
+        $1=="fpr" && selected {print $10; found=1; exit}
+        END {if (!found) exit 1}
+    ' "$listing"
+}
+
+add_rsa8192_subkey() {
+    local usage=$1 flag=$2 public="$WORK/rsa-$1.pgp" primary_fpr
+    # Reuse the exact primary key and timestamp. Import merges the new public
+    # subkey into that identity; it does not create another primary identity.
+    # %pubring keeps the partial keyblock out of the keyring until it is checked.
+    cat >"$WORK/rsa-$usage.params" <<EOF
+%pubring $public
+Key-Type: RSA
+Key-Grip: $RSA_PRIMARY_GRIP
+Key-Usage: cert
+Creation-Date: $RSA_CREATED
+Subkey-Type: RSA
+Subkey-Length: 8192
+Subkey-Usage: $usage
+Name-Real: $NAME
+Name-Email: $EMAIL
+Expire-Date: $RSA_EXPIRY
+EOF
+    "${GPG[@]}" --batch --generate-key "$WORK/rsa-$usage.params"
+    "${GPG[@]}" --batch --with-colons --show-keys "$public" >"$WORK/rsa-$usage.keys"
+    primary_fpr=$(rsa8192_fingerprint "$WORK/rsa-$usage.keys" pub c) ||
+        fail 1 'GnuPG did not preserve an RSA-8192 certification key.'
+    [[ $primary_fpr == "$FINGERPRINT" ]] || fail 1 'GnuPG returned a different primary identity.'
+    RSA_SUB_FPR=$(rsa8192_fingerprint "$WORK/rsa-$usage.keys" sub "$flag") ||
+        fail 1 "GnuPG did not create an RSA-8192 $usage subkey; refusing a smaller key."
+    "${GPG[@]}" --batch --import "$public"
+}
 
 STAGE='generating primary certification key'
 printf '\nGenerating primary certification key; use Pinentry for the passphrase.\n'
-"${GPG[@]}" --status-fd 3 --quick-generate-key "$KEY_UID" "$PRIMARY_ALGO" cert "$EXPIRES" \
-    3>"$WORK/primary.status"
+if [[ $ALGORITHM == rsa8192 ]]; then
+    RSA_EXPIRY=$EXPIRES
+    [[ $RSA_EXPIRY != never ]] || RSA_EXPIRY=0
+    cat >"$WORK/rsa-primary.params" <<EOF
+Key-Type: RSA
+Key-Length: 8192
+Key-Usage: cert
+Name-Real: $NAME
+Name-Email: $EMAIL
+Expire-Date: $RSA_EXPIRY
+EOF
+    "${GPG[@]}" --batch --status-fd 3 --generate-key "$WORK/rsa-primary.params" \
+        3>"$WORK/primary.status"
+else
+    "${GPG[@]}" --status-fd 3 --quick-generate-key "$KEY_UID" "$PRIMARY_ALGO" cert "$EXPIRES" \
+        3>"$WORK/primary.status"
+fi
 FINGERPRINT=$(awk '$1=="[GNUPG:]" && $2=="KEY_CREATED" && ($3=="P" || $3=="B") {print $4; exit}' "$WORK/primary.status")
 [[ $FINGERPRINT =~ ^[0-9A-F]{40}$ || $FINGERPRINT =~ ^[0-9A-F]{64}$ ]] ||
     fail 1 'Generation did not return an unambiguous primary fingerprint. Inspect your keyring before retrying.'
 printf 'Primary fingerprint: %s\n' "$FINGERPRINT"
+if [[ $ALGORITHM == rsa8192 ]]; then
+    "${GPG[@]}" --batch --with-colons --with-keygrip --list-keys "$FINGERPRINT" >"$WORK/rsa-primary.keys"
+    actual_fpr=$(rsa8192_fingerprint "$WORK/rsa-primary.keys" pub c) ||
+        fail 1 'GnuPG did not create an RSA-8192 certification key; refusing a smaller key.'
+    [[ $actual_fpr == "$FINGERPRINT" ]] || fail 1 'Certification key fingerprint differs.'
+    RSA_PRIMARY_GRIP=$(awk -F: '$1=="grp" {print $10; exit}' "$WORK/rsa-primary.keys")
+    [[ $RSA_PRIMARY_GRIP =~ ^[0-9A-F]{40}$ ]] || fail 1 'No unambiguous primary keygrip returned.'
+    created=$(awk -F: '$1=="pub" {print $6; exit}' "$WORK/rsa-primary.keys")
+    [[ $created =~ ^[0-9]+$ ]] || fail 1 'Invalid primary key creation time.'
+    RSA_CREATED=$(date -u -d "@$created" +%Y%m%dT%H%M%S)
+fi
 
 STAGE='generating signing subkey'
-"${GPG[@]}" --status-fd 3 --quick-add-key "$FINGERPRINT" "$SIGN_ALGO" sign "$EXPIRES" \
-    3>"$WORK/sign.status"
-SIGN_FPR=$(awk '$1=="[GNUPG:]" && $2=="KEY_CREATED" && $3=="S" {print $4; exit}' "$WORK/sign.status")
+if [[ $ALGORITHM == rsa8192 ]]; then
+    add_rsa8192_subkey sign s
+    SIGN_FPR=$RSA_SUB_FPR
+else
+    "${GPG[@]}" --status-fd 3 --quick-add-key "$FINGERPRINT" "$SIGN_ALGO" sign "$EXPIRES" \
+        3>"$WORK/sign.status"
+    SIGN_FPR=$(awk '$1=="[GNUPG:]" && $2=="KEY_CREATED" && $3=="S" {print $4; exit}' "$WORK/sign.status")
+fi
 [[ $SIGN_FPR =~ ^[0-9A-F]{40}$ || $SIGN_FPR =~ ^[0-9A-F]{64}$ ]] || fail 1 'Signing subkey creation did not return a fingerprint.'
 STAGE='generating encryption subkey'
-"${GPG[@]}" --status-fd 3 --quick-add-key "$FINGERPRINT" "$ENCR_ALGO" encr "$EXPIRES" \
-    3>"$WORK/encr.status"
-ENCR_FPR=$(awk '$1=="[GNUPG:]" && $2=="KEY_CREATED" && $3=="S" {print $4; exit}' "$WORK/encr.status")
+if [[ $ALGORITHM == rsa8192 ]]; then
+    add_rsa8192_subkey encr e
+    ENCR_FPR=$RSA_SUB_FPR
+else
+    "${GPG[@]}" --status-fd 3 --quick-add-key "$FINGERPRINT" "$ENCR_ALGO" encr "$EXPIRES" \
+        3>"$WORK/encr.status"
+    ENCR_FPR=$(awk '$1=="[GNUPG:]" && $2=="KEY_CREATED" && $3=="S" {print $4; exit}' "$WORK/encr.status")
+fi
 [[ $ENCR_FPR =~ ^[0-9A-F]{40}$ || $ENCR_FPR =~ ^[0-9A-F]{64}$ ]] || fail 1 'Encryption subkey creation did not return a fingerprint.'
 
 STAGE='checking revocation certificate'
@@ -328,7 +432,7 @@ REVOCATION="$GPG_HOME/openpgp-revocs.d/$FINGERPRINT.rev"
 STAGE='local signature and encryption self-test'
 printf '\nTesting a detached signature and encryption/decryption locally...\n'
 printf 'Local OpenPGP setup self-test.\nPrimary fingerprint: %s\n' "$FINGERPRINT" >"$WORK/message.txt"
-"${GPG[@]}" --local-user "$SIGN_FPR!" --digest-algo SHA256 --armor \
+"${GPG[@]}" --local-user "$SIGN_FPR!" --digest-algo SHA512 --armor \
     --output "$WORK/message.txt.asc" --detach-sign "$WORK/message.txt"
 "${GPG[@]}" --batch --status-fd 3 --verify "$WORK/message.txt.asc" "$WORK/message.txt" \
     3>"$WORK/verify.status"
@@ -351,6 +455,10 @@ OpenPGP identity: $KEY_UID
 Primary fingerprint: $FINGERPRINT
 Signing subkey: $SIGN_FPR
 Encryption subkey: $ENCR_FPR
+Certification/signing algorithm: $PRIMARY_ALGO
+Encryption algorithm: $ENCR_ALGO
+Cipher preference: AES256 AES192 AES
+Signature digest: SHA512
 Expiry request: $EXPIRES
 Keyring: $GPG_HOME
 Public key: $PUBLIC_KEY

@@ -62,6 +62,33 @@ class ScriptsTest(unittest.TestCase):
         self.assertIn('must be sourced from Bash', out)
         self.assertNotIn('not found', out)
 
+    def test_gpg_algorithm_selection_and_preview(self):
+        self.env['GNUPGHOME'] = str(self.work / 'keyring')
+        # Previews must work without invoking GnuPG or creating a keyring.
+        self.stub('gpg', 'printf "unexpected gpg invocation\\n" >> "$LOG"; exit 99')
+        args = ('--name', 'Test User', '--email', 'test@example.com')
+        default = self.script('lx-create-gpg-key.sh', *args)
+        explicit = self.script('lx-create-gpg-key.sh', *args, '--algorithm', 'nistp521')
+        self.assertEqual(default, explicit)
+        for algorithm, encryption in [('nistp521', 'nistp521'),
+                                      ('ed25519', 'cv25519'), ('rsa4096', 'rsa4096'),
+                                      ('rsa8192', 'rsa8192')]:
+            with self.subTest(algorithm=algorithm):
+                out = self.script('lx-create-gpg-key.sh', *args, '--algorithm', algorithm)
+                self.assertIn(f'{algorithm} / certify', out)
+                self.assertIn(f'{algorithm} / sign', out)
+                self.assertIn(f'{encryption} / encrypt', out)
+                self.assertIn('Signature digest: SHA512', out)
+                self.assertIn('PREVIEW ONLY', out)
+        self.assertEqual(self.script('lx-create-gpg-key.sh', *args, '--algorithm', 'rsa8192'),
+                         self.script('lx-create-gpg-key.sh', *args, '--algorithm', 'rsa-8192'))
+        for algorithm in ('rsa1024', 'rsa16384', 'unknown'):
+            self.script('lx-create-gpg-key.sh', '--algorithm', algorithm, status=2)
+        self.script('lx-create-gpg-key.sh', '--algorithm', status=2)
+        self.assertFalse(self.log.exists())
+        self.assertFalse((self.work / 'keyring').exists())
+        self.assertFalse((self.work / '.local').exists())
+
     def test_catalog_and_selection(self):
         rows = [line.split('|') for line in (SCRIPTS / 'data/yocto-repositories.txt').read_text().splitlines()]
         ids = [row[0] for row in rows]

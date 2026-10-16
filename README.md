@@ -30,6 +30,18 @@ package selections, and preview options. Defaults differ: `lx-kernel-dev.sh`,
 `lx-ffmpeg-dev.sh`, and `lx-yocto.sh` install unless given `--dry-run`.
 Use `lx-rsync-backup.sh --help` for snapshot backups.
 
+`lx-create-gpg-key.sh` previews OpenPGP key creation by default; `--apply`
+creates a certification key and separate signing/encryption subkeys. The default
+is NIST P-521 (ECDSA/ECDH), with SHA-512 signatures and AES-256 first in the
+public key's cipher preferences. P-521 targets about 256-bit classical security
+([NIST SP 800-186](https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=935198)).
+Use `--algorithm ed25519` for Ed25519/Curve25519, or `--algorithm rsa4096` for
+older software. Check recipient support before choosing a curve.
+`--algorithm rsa8192` (also `rsa-8192`) creates 8192-bit RSA certification,
+signing, and encryption keys using a GnuPG build with large-RSA support.
+Generation can take several minutes; the script checks every generated key's
+size and refuses a smaller key.
+
 Run the offline regression suite with Bash, Git, and Python 3:
 
 ```bash
@@ -42,3 +54,14 @@ and a real local Git clone/update, including dirty checkouts and update failures
 The repo manifest tool is stubbed; tests do not install packages, reboot, send
 mail, or build firmware. No SDK is needed for these tests. Keep downloaded SDKs
 and source/build trees outside this repository.
+
+Optional GnuPG integration checks generate disposable keys in temporary
+keyrings, verify all three RSA-8192 key sizes and roles, and test rejection of
+a silently reduced key size. Run as a normal user with GnuPG and Pinentry:
+
+```bash
+LX_TEST_GPG=1 python3 -m unittest discover -s tests -v
+```
+
+These checks can take several minutes. Only their disposable test keys bypass
+Pinentry; normal key creation always uses it.

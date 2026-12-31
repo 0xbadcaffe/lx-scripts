@@ -9,6 +9,24 @@ adds the scripts directory to `PATH` only once):
 source /path/to/lx-scripts/settings.sh
 ```
 
+To start Codex remote control at boot, run these commands from the repository
+as the user signed in to Codex. The system service runs under that account
+and looks for `codex` in `~/.local/bin` and the system PATH.
+
+```bash
+sudo install -D -m 0755 scripts/lx-init.sh /usr/local/libexec/lx-init.sh
+sed "s/@USER@/$(id -un)/" systemd/lxctrl.service.in | sudo install -m 0644 /dev/stdin /etc/systemd/system/lxctrl.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now lxctrl.service
+```
+
+Check startup with `systemctl status lxctrl` and `journalctl -b -u lxctrl`.
+The launcher exits after starting or reusing the Codex daemon, so
+`active (exited)` is expected. Check the daemon with
+`codex app-server daemon version`. Stopping or restarting `lxctrl` stops the
+shared Codex daemon and can disconnect remote sessions. After editing
+`scripts/lx-init.sh`, repeat the first install command to update the boot copy.
+
 Preview Yocto repositories and initialize a checkout:
 
 ```bash

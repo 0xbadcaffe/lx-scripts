@@ -1,0 +1,18 @@
+[Unit]
+Description=Start Codex remote control
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+WorkingDirectory=~
+ExecStart=/usr/local/libexec/lx-init.sh
+ExecStop=/usr/local/libexec/lx-init.sh stop
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=30s
+TimeoutStartSec=2min
+
+[Install]
+WantedBy=multi-user.target
